@@ -272,13 +272,10 @@ const updateFullCatalogItemsIfNeeded = async (
     } else if(typeOfUpdate === "STORE_TIMINGS_UPDATE") {
       newPayload?.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
         if(provider.id === toBeUpdatedProviderId) {
-         provider.locations.forEach((location: any) => {
-            toBeUpdatedProviderLocations.forEach((new_location: any) => {
-              if(location.id === new_location.id) {
-                location.time = new_location.time;
-              }
-            });
-         });
+          provider.locations = (provider.locations ?? []).map((location: any) => {
+            const match = toBeUpdatedProviderLocations.find((newLocation: any) => newLocation.id === location.id);
+            return match ? { ...location, ...match } : location;
+          });
         }
       });
     } else if(typeOfUpdate === "PROVIDER_UPDATE") {
