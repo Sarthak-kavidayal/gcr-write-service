@@ -33,7 +33,6 @@ A TypeScript-based Node.js write service for GCR data store with proper middlewa
    NODE_ENV=development
    CORS_ORIGIN=*
    LOG_LEVEL=info
-   BASE_URL=http://localhost:3001
    ```
 
 ## Running the Server

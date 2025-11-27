@@ -156,7 +156,7 @@ export const handleIncrementalCatalog = (req: Request, _res: Response, next: Nex
 
   const key = generateKey(extracted.bppId, extracted.domain);
 
-  processedGenericIncrementalService
+  const saveIncremental = processedGenericIncrementalService
     .upsert(key, payload)
     .then(() =>
       logger.info('Processed generic incremental record updated', {
@@ -172,7 +172,9 @@ export const handleIncrementalCatalog = (req: Request, _res: Response, next: Nex
       })
     );
 
-  next();
+  const itemsUpdate = updateFullCatalogItemsIfNeeded(payload, key);
+
+  void Promise.all([saveIncremental, itemsUpdate]).finally(() => next());
 };
 
 /**
@@ -185,5 +187,115 @@ export const handleUnknownType = (req: Request, _res: Response, next: NextFuncti
   });
 
   next();
+};
+
+type ProviderUpdate = {
+  id: string;
+  time?: Record<string, unknown>;
+  items?: Record<string, unknown>[];
+  locations?: Record<string, unknown>[];
+};
+
+const extractProviders = (payload: Record<string, unknown>): ProviderUpdate[] | null => {
+  const message = payload.message as Record<string, unknown> | undefined;
+  const catalog = message?.catalog as Record<string, unknown> | undefined;
+  const providers = catalog?.['bpp/providers'] as ProviderUpdate[] | undefined;
+  if (!Array.isArray(providers)) {
+    return null;
+  }
+  return providers;
+};
+
+const updateFullCatalogItemsIfNeeded = async (
+  payload: Record<string, unknown>,
+  key: string
+): Promise<void> => {
+  const providerUpdates = extractProviders(payload);
+  if (!providerUpdates?.length) {
+    return;
+  }
+
+  let toBeUpdatedProviderId = ""
+  let toBeUpdatedProviderItems: Record<string, unknown>[] = []
+  let toBeUpdatedProviderLocations: Record<string, unknown>[] = []
+  let toBeUpdatedProviderTime: Record<string, unknown> = {}
+  let typeOfUpdate : "ITEMS_UPDATE" | "STORE_TIMINGS_UPDATE" | "PROVIDER_UPDATE" | null = null
+
+
+  providerUpdates.forEach(provider => {
+    toBeUpdatedProviderId = provider.id || "";
+
+    if(provider?.time) {
+      typeOfUpdate = "PROVIDER_UPDATE";
+      toBeUpdatedProviderTime = provider.time;
+    } else if(provider?.items && provider?.items?.length > 0) {
+      typeOfUpdate = "ITEMS_UPDATE";
+      toBeUpdatedProviderItems = provider.items;
+    } else if(provider?.locations && provider?.locations?.length > 0) {
+      typeOfUpdate = "STORE_TIMINGS_UPDATE";
+      toBeUpdatedProviderLocations = provider.locations;
+    }
+
+  })
+
+  try {
+    const fullDoc = await processedGenericFullService.findByKey(key);
+    if (!fullDoc) {
+      logger.warn('Full catalog record not found while applying incremental items update', { key });
+      return;
+    }
+
+    const existingPayload = fullDoc.payload as Record<string, any>;
+    let newPayload = JSON.parse(JSON.stringify(existingPayload));
+
+    if(typeOfUpdate === "ITEMS_UPDATE") {
+      let newItems: Record<string, unknown>[] = [];
+      existingPayload.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
+        if(provider.id === toBeUpdatedProviderId) {
+             newItems = provider.items.map((old_item: any) => {
+              if(toBeUpdatedProviderItems.find((new_item: any) => new_item.id === old_item.id)) {
+                old_item = toBeUpdatedProviderItems.find((new_item: any) => new_item.id === old_item.id);
+              }
+              return old_item;
+            });
+
+        }
+      });
+
+      // update the newPayload with the newItems
+      newPayload.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
+        if(provider.id === toBeUpdatedProviderId) {
+          provider.items = newItems;
+        }
+      });
+      
+    } else if(typeOfUpdate === "STORE_TIMINGS_UPDATE") {
+      newPayload?.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
+        if(provider.id === toBeUpdatedProviderId) {
+         provider.locations.forEach((location: any) => {
+            toBeUpdatedProviderLocations.forEach((new_location: any) => {
+              if(location.id === new_location.id) {
+                location.time = new_location.time;
+              }
+            });
+         });
+        }
+      });
+    } else if(typeOfUpdate === "PROVIDER_UPDATE") {
+      newPayload?.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
+        if(provider.id === toBeUpdatedProviderId) {
+          provider.time = toBeUpdatedProviderTime;
+        }
+      });
+    }
+   
+    await processedGenericFullService.upsert(key, newPayload);
+    logger.info('Full catalog payload updated with incremental items', { key });
+  } catch (error) {
+    logger.error('Error updating full catalog with incremental items', {
+      key,
+      error: error instanceof Error ? error.message : 'Unknown error'
+    });
+  }
 };
 

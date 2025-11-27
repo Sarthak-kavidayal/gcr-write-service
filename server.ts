@@ -113,7 +113,7 @@ const server = app.listen(PORT, async () => {
 
   // Run initial pulls
   // void fullCatalogPull();
-  // void incrementalCatalogPull();
+  void incrementalCatalogPull();
 });
 
 // Graceful shutdown
