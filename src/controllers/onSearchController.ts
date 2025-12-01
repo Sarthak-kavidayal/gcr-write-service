@@ -1,12 +1,18 @@
 import type { NextFunction, Request, Response } from 'express';
 import { logger } from '../config/logger.js';
 import { getMessageMetadata, type MessageMetadata } from '../services/messageStore.js';
-import { rawGenericService } from '../services/db/rawDataService.js';
+import { rawBuyerSpecificService, rawGenericService } from '../services/db/rawDataService.js';
 import {
+  processedBuyerSpecificService,
   processedGenericFullService,
   processedGenericIncrementalService
 } from '../services/db/processedDataService.js';
-import { extractBppIdAndDomain, generateKey } from '../utils/modelHelpers.js';
+import type { CollectionService } from '../services/db/collectionService.js';
+import {
+  extractPayloadContext,
+  generateKey,
+  isBuyerSpecific
+} from '../utils/modelHelpers.js';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -28,24 +34,37 @@ export const validateRequest = (_req: Request, res: Response, next: NextFunction
   next();
 };
 
+const SUBSCRIBER_ID = process.env.SUBSCRIBER_ID ?? '';
+
+const pickProcessedFullService = (context: ReturnType<typeof extractPayloadContext>): CollectionService => {
+  return isBuyerSpecific(context, SUBSCRIBER_ID) ? processedBuyerSpecificService : processedGenericFullService;
+};
+
+const pickProcessedIncrementalService = (context: ReturnType<typeof extractPayloadContext>): CollectionService => {
+  return isBuyerSpecific(context, SUBSCRIBER_ID) ? processedBuyerSpecificService : processedGenericIncrementalService;
+};
+
 export const saveToRaw = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
   const payload = req.body as Record<string, unknown>;
-  const extracted = extractBppIdAndDomain(payload);
+  const context = extractPayloadContext(payload);
 
-  if (!extracted) {
-    logger.warn('Cannot save payload to raw collection: bpp_id or domain missing');
+  if (!context) {
+    logger.warn('Cannot save payload to raw collection: missing context data');
     next();
     return;
   }
 
-  const key = generateKey(extracted.bppId, extracted.domain);
+  const key = generateKey(context);
+  const service = isBuyerSpecific(context, SUBSCRIBER_ID) ? rawBuyerSpecificService : rawGenericService;
 
   try {
-    await rawGenericService.upsert(key, payload);
-    logger.info('Saved payload to raw Generic collection', {
+    await service.upsert(key, payload);
+    logger.info('Saved payload to raw collection', {
       key,
-      bppId: extracted.bppId,
-      domain: extracted.domain
+      bppId: context.bppId,
+      domain: context.domain,
+      bapId: context.bapId,
+      buyerSpecific: isBuyerSpecific(context, SUBSCRIBER_ID)
     });
   } catch (error) {
     logger.error('Failed to save payload to raw collection', {
@@ -107,7 +126,7 @@ export const handleFullCatalog = (req: Request, _res: Response, next: NextFuncti
   }
 
   const payload = req.body as Record<string, unknown>;
-  const extracted = extractBppIdAndDomain(payload);
+  const extracted = extractPayloadContext(payload);
 
   if (!extracted) {
     logger.warn('Full catalog payload missing bpp_id or domain. Skipping processed storage.');
@@ -115,19 +134,20 @@ export const handleFullCatalog = (req: Request, _res: Response, next: NextFuncti
     return;
   }
 
-  const key = generateKey(extracted.bppId, extracted.domain);
+  const key = generateKey(extracted);
+  const fullService = pickProcessedFullService(extracted);
 
-  processedGenericFullService
+  fullService
     .upsert(key, payload)
     .then(() =>
-      logger.info('Processed generic full record updated', {
+      logger.info('Processed full record updated', {
         key,
-        bppId: extracted.bppId,
-        domain: extracted.domain
+        ...extracted,
+        buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID)
       })
     )
     .catch((error) =>
-      logger.error('Error updating processed generic full record', {
+      logger.error('Error updating processed full record', {
         key,
         error: error instanceof Error ? error.message : 'Unknown error'
       })
@@ -146,7 +166,7 @@ export const handleIncrementalCatalog = (req: Request, _res: Response, next: Nex
   }
 
   const payload = req.body as Record<string, unknown>;
-  const extracted = extractBppIdAndDomain(payload);
+  const extracted = extractPayloadContext(payload);
 
   if (!extracted) {
     logger.warn('Incremental payload missing bpp_id or domain. Skipping processed storage.');
@@ -154,25 +174,27 @@ export const handleIncrementalCatalog = (req: Request, _res: Response, next: Nex
     return;
   }
 
-  const key = generateKey(extracted.bppId, extracted.domain);
+  const key = generateKey(extracted);
+  const incrementalService = pickProcessedIncrementalService(extracted);
+  const fullServiceForUpdate = pickProcessedFullService(extracted);
 
-  const saveIncremental = processedGenericIncrementalService
+  const saveIncremental = incrementalService
     .upsert(key, payload)
     .then(() =>
-      logger.info('Processed generic incremental record updated', {
+      logger.info('Processed incremental record updated', {
         key,
-        bppId: extracted.bppId,
-        domain: extracted.domain
+        ...extracted,
+        buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID)
       })
     )
     .catch((error) =>
-      logger.error('Error updating processed generic incremental record', {
+      logger.error('Error updating processed incremental record', {
         key,
         error: error instanceof Error ? error.message : 'Unknown error'
       })
     );
 
-  const itemsUpdate = updateFullCatalogItemsIfNeeded(payload, key);
+  const itemsUpdate = updateFullCatalogItemsIfNeeded(payload, key, fullServiceForUpdate);
 
   void Promise.all([saveIncremental, itemsUpdate]).finally(() => next());
 };
@@ -208,7 +230,8 @@ const extractProviders = (payload: Record<string, unknown>): ProviderUpdate[] | 
 
 const updateFullCatalogItemsIfNeeded = async (
   payload: Record<string, unknown>,
-  key: string
+  key: string,
+  fullService: CollectionService
 ): Promise<void> => {
   const providerUpdates = extractProviders(payload);
   if (!providerUpdates?.length) {
@@ -239,7 +262,7 @@ const updateFullCatalogItemsIfNeeded = async (
   })
 
   try {
-    const fullDoc = await processedGenericFullService.findByKey(key);
+    const fullDoc = await fullService.findByKey(key);
     if (!fullDoc) {
       logger.warn('Full catalog record not found while applying incremental items update', { key });
       return;
@@ -286,7 +309,7 @@ const updateFullCatalogItemsIfNeeded = async (
       });
     }
    
-    await processedGenericFullService.upsert(key, newPayload);
+    await fullService.upsert(key, newPayload);
     logger.info('Full catalog payload updated with incremental items', { key });
   } catch (error) {
     logger.error('Error updating full catalog with incremental items', {
