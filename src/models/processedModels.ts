@@ -1,4 +1,4 @@
-import { createModel, type IBaseDocument } from './baseDocumentModel.js';
+import { createModel, type IBaseDocument } from './baseProcessedDocumentModel.js';
 
 export const ProcessedGenericFullModel = createModel('ProcessedGenericFull', 'processed.generic_full');
 export const ProcessedGenericIncrementalModel = createModel(

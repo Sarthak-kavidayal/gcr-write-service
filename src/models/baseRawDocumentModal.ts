@@ -1,7 +1,6 @@
 import mongoose, { Schema, type Document, type Model } from 'mongoose';
 
 export interface IBaseDocument extends Document {
-  key: string;
   payload: Record<string, unknown>;
   createdAt?: Date;
   updatedAt?: Date;
@@ -10,16 +9,10 @@ export interface IBaseDocument extends Document {
 const createSchema = () =>
   new Schema<IBaseDocument>(
     {
-      key: {
-        type: String,
-        required: true,
-        unique: true,
-        index: true
-      },
       payload: {
         type: Schema.Types.Mixed,
         required: true
-      }
+      },
     },
     {
       timestamps: true

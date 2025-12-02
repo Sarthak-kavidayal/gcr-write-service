@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 import { logger } from '../config/logger.js';
-import { storeMessageId, type CatalogType } from './messageStore.js';
+import { storeTransactionId, type CatalogType } from './messageStore.js';
 import { config } from '../config/regestryGatewayConfig.js';
 import type { SearchContext, SearchPayload } from '../types/payloadTypes.js';
 import { incrementalSearchPayload, fullCatalogSearchPayload } from '../payloads/index.js';
@@ -12,18 +12,18 @@ let GATEWAY_URL = '';
 
 type SearchResponse<T = unknown> = T;
 
-const createPayload = (basePayload: SearchPayload, messageId: string): SearchPayload => ({
+const createPayload = (basePayload: SearchPayload, messageId: string, transactionId: string): SearchPayload => ({
   ...basePayload,
   context: {
     ...basePayload.context,
     message_id: messageId,
-    transaction_id: uuidv4(),
+    transaction_id: transactionId,
     timestamp: new Date().toISOString()
   }
 });
 
-const logAndStoreMessageId = (messageId: string, type: CatalogType, transactionId: string): void => {
-  storeMessageId(messageId, type, transactionId);
+const logAndStoreTransactionId = (transactionId: string, type: CatalogType): void => {
+  storeTransactionId(transactionId, type );
 };
 
 const performSearch = async <T>(
@@ -41,9 +41,10 @@ const performSearch = async <T>(
   }
   const url = `${GATEWAY_URL}/search`;
   const messageId = uuidv4();
-  const payload = createPayload(basePayload, messageId);
+  const transactionId = uuidv4()
+  const payload = createPayload(basePayload, messageId, transactionId);
 
-  logAndStoreMessageId(messageId, type, payload.context.transaction_id);
+  logAndStoreTransactionId(transactionId, type);
 
   logger.info(`Making ${type} catalog search API call`, {
     url,

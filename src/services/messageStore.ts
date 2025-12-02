@@ -1,124 +1,76 @@
-import { logger } from '../config/logger.js';
+import NodeCache from "node-cache";
+import { logger } from "../config/logger.js";
 
-export type CatalogType = 'full' | 'incremental';
+export type CatalogType = "full" | "incremental";
 
-export interface MessageMetadata {
+export interface TransactionMetadata {
   type: CatalogType;
   transactionId: string;
   timestamp: Date;
   createdAt: number;
 }
 
-// In-memory store for message IDs
-const messageStore = new Map<string, MessageMetadata>();
-
-// Cleanup old entries after 1 hour
-const MESSAGE_TTL = 60 * 60 * 1000; // 1 hour in milliseconds
+// Create a cache with TTL if needed (0 = no TTL)
+const transactionCache = new NodeCache({
+  stdTTL: 0,             // keep forever unless manually deleted
+  checkperiod: 120       // cleanup interval (seconds)
+});
 
 /**
- * Store a message_id with metadata
+ * Store a transactionId with metadata
  */
-export const storeMessageId = (messageId: string, type: CatalogType, transactionId: string): void => {
-  messageStore.set(messageId, {
+export const storeTransactionId = (
+  transactionId: string,
+  type: CatalogType
+): void => {
+  const metadata: TransactionMetadata = {
     type,
     transactionId,
     timestamp: new Date(),
     createdAt: Date.now()
-  });
+  };
 
-  logger.info('Message ID stored', {
-    messageId,
-    type,
-    transactionId
-  });
+  const TTL = {
+    full: 3600,          // 1 hour
+    incremental: 600     // 10 minutes
+  };
+  
+  transactionCache.set(transactionId, metadata, TTL[type]);
 
-  // Cleanup old entries periodically
-  cleanupOldEntries();
+  logger.info("Transaction ID stored", {
+    transactionId,
+    type
+  });
 };
 
 /**
- * Retrieve message metadata by message_id
+ * Retrieve transaction metadata by transactionId
  */
-export const getMessageMetadata = (messageId: string): MessageMetadata | null => {
-  const metadata = messageStore.get(messageId);
+export const getTransactionMetadata = (
+  transactionId: string
+): TransactionMetadata | null => {
+  const metadata = transactionCache.get<TransactionMetadata>(transactionId);
 
   if (metadata) {
-    logger.debug('Message ID found', {
-      messageId,
+    logger.debug("Transaction ID found", {
+      transactionId,
       metadata
     });
     return metadata;
   }
 
-  logger.warn('Message ID not found', {
-    messageId
+  logger.warn("Transaction ID not found", {
+    transactionId
   });
+
   return null;
 };
 
 /**
- * Check if message_id exists and return its type
+ * Optionally: delete a transactionId (cleanup)
  */
-export const getMessageType = (messageId: string): CatalogType | null => {
-  const metadata = getMessageMetadata(messageId);
-  return metadata ? metadata.type : null;
+export const removeTransactionId = (transactionId: string): void => {
+  transactionCache.del(transactionId);
+
+  logger.info("Transaction ID removed", { transactionId });
 };
-
-/**
- * Remove a message_id from store
- */
-export const removeMessageId = (messageId: string): boolean => {
-  const deleted = messageStore.delete(messageId);
-  if (deleted) {
-    logger.info('Message ID removed', { messageId });
-  }
-  return deleted;
-};
-
-/**
- * Cleanup old entries that are older than TTL
- */
-const cleanupOldEntries = (): void => {
-  const now = Date.now();
-  let cleanedCount = 0;
-
-  for (const [messageId, metadata] of messageStore.entries()) {
-    if (now - metadata.createdAt > MESSAGE_TTL) {
-      messageStore.delete(messageId);
-      cleanedCount++;
-    }
-  }
-
-  if (cleanedCount > 0) {
-    logger.info('Cleaned up old message IDs', { cleanedCount });
-  }
-};
-
-/**
- * Get all stored message IDs (for debugging)
- */
-export const getAllMessages = (): Array<{ messageId: string } & MessageMetadata> => {
-  return Array.from(messageStore.entries()).map(([messageId, metadata]) => ({
-    messageId,
-    ...metadata
-  }));
-};
-
-export interface MessageStoreStats {
-  totalMessages: number;
-  fullCatalog: number;
-  incremental: number;
-}
-
-/**
- * Get store statistics
- */
-export const getStoreStats = (): MessageStoreStats => {
-  const values = Array.from(messageStore.values());
-  return {
-    totalMessages: messageStore.size,
-    fullCatalog: values.filter((m) => m.type === 'full').length,
-    incremental: values.filter((m) => m.type === 'incremental').length
-  };
-};
-

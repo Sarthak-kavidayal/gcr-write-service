@@ -1,5 +1,5 @@
-import type { Model } from 'mongoose';
-import type { IBaseDocument } from '../../models/baseDocumentModel.js';
+import type { Model } from "mongoose";
+import type { IBaseDocument } from "../../models/baseRawDocumentModal.js";
 
 export class CollectionService {
   constructor(private model: Model<IBaseDocument>) {}
@@ -8,13 +8,10 @@ export class CollectionService {
     return this.model.findOne({ key }).lean();
   }
 
-  async upsert(key: string, payload: Record<string, unknown>): Promise<IBaseDocument> {
-    return this.model.findOneAndUpdate(
-      { key },
-      { key, payload },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+  async append(data: Partial<IBaseDocument>): Promise<IBaseDocument> {
+    return this.model.create(data);
   }
+  
 
   async deleteByKey(key: string): Promise<IBaseDocument | null> {
     return this.model.findOneAndDelete({ key });
@@ -24,4 +21,3 @@ export class CollectionService {
     return this.model.find().sort({ createdAt: -1 }).lean();
   }
 }
-

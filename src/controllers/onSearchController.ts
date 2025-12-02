@@ -1,26 +1,33 @@
-import type { NextFunction, Request, Response } from 'express';
-import { logger } from '../config/logger.js';
-import { getMessageMetadata, type MessageMetadata } from '../services/messageStore.js';
-import { rawBuyerSpecificService, rawGenericService } from '../services/db/rawDataService.js';
+import type { NextFunction, Request, Response } from "express";
+import { logger } from "../config/logger.js";
+import {
+  getTransactionMetadata,
+  type TransactionMetadata,
+} from "../services/messageStore.js";
+import {
+  rawBuyerSpecificService,
+  rawGenericService,
+} from "../services/db/rawDataService.js";
 import {
   processedBuyerSpecificService,
   processedGenericFullService,
-  processedGenericIncrementalService
-} from '../services/db/processedDataService.js';
-import type { CollectionService } from '../services/db/collectionService.js';
+  processedGenericIncrementalService,
+} from "../services/db/processedDataService.js";
+import type { CollectionService } from "../services/db/processedCollectionService.js";
 import {
   extractPayloadContext,
+  flattenPayload,
   generateKey,
-  isBuyerSpecific
-} from '../utils/modelHelpers.js';
+  isBuyerSpecific,
+} from "../utils/modelHelpers.js";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      catalogType?: 'full' | 'incremental' | null;
-      messageId?: string;
-      messageMetadata?: MessageMetadata | null;
+      catalogType?: "full" | "incremental" | null;
+      transactionId?: string;
+      transactionMetaData?: TransactionMetadata | null;
     }
   }
 }
@@ -28,37 +35,55 @@ declare global {
 /**
  * Middleware to short-circuit validation and return ack
  */
-export const validateRequest = (_req: Request, res: Response, next: NextFunction): void => {
-  logger.debug('validateRequest middleware called');
-  res.json({ status: 'ack' });
+export const validateRequest = (
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): void => {
+  logger.debug("validateRequest middleware called");
+  res.json({ status: "ack" });
   next();
 };
 
-const SUBSCRIBER_ID = process.env.SUBSCRIBER_ID ?? '';
+const SUBSCRIBER_ID = process.env.SUBSCRIBER_ID ?? "";
 
-const pickProcessedFullService = (context: ReturnType<typeof extractPayloadContext>): CollectionService => {
-  return isBuyerSpecific(context, SUBSCRIBER_ID) ? processedBuyerSpecificService : processedGenericFullService;
+const pickProcessedFullService = (
+  context: ReturnType<typeof extractPayloadContext>
+): CollectionService => {
+  return isBuyerSpecific(context, SUBSCRIBER_ID)
+    ? processedBuyerSpecificService
+    : processedGenericFullService;
 };
 
-const pickProcessedIncrementalService = (context: ReturnType<typeof extractPayloadContext>): CollectionService => {
-  return isBuyerSpecific(context, SUBSCRIBER_ID) ? processedBuyerSpecificService : processedGenericIncrementalService;
+const pickProcessedIncrementalService = (
+  context: ReturnType<typeof extractPayloadContext>
+): CollectionService => {
+  return isBuyerSpecific(context, SUBSCRIBER_ID)
+    ? processedBuyerSpecificService
+    : processedGenericIncrementalService;
 };
 
-export const saveToRaw = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+export const saveToRaw = async (
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> => {
   const payload = req.body as Record<string, unknown>;
   const context = extractPayloadContext(payload);
 
   if (!context) {
-    logger.warn('Cannot save payload to raw collection: missing context data');
+    logger.warn("Cannot save payload to raw collection: missing context data");
     next();
     return;
   }
 
   const key = generateKey(context);
-  const service = isBuyerSpecific(context, SUBSCRIBER_ID) ? rawBuyerSpecificService : rawGenericService;
+  const service = isBuyerSpecific(context, SUBSCRIBER_ID)
+    ? rawBuyerSpecificService
+    : rawGenericService;
 
   try {
-    await service.upsert(key, payload);
+    await service.append({ payload });
     logger.info('Saved payload to raw collection', {
       key,
       bppId: context.bppId,
@@ -80,37 +105,40 @@ export const saveToRaw = async (req: Request, _res: Response, next: NextFunction
  * Middleware to identify the type of catalog request
  * Sets req.catalogType based on message_id lookup
  */
-export const identifyRequest = (req: Request, _res: Response, next: NextFunction): void => {
-  const messageId: string | undefined = req.body?.context?.message_id;
+export const identifyRequest = (
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): void => {
+  const transactionId: string | undefined = req.body?.context?.transaction_id;
   const requestBody = req.body;
 
-  logger.info('on_search endpoint called - identifying request type', {
-    messageId,
-    body: requestBody
+  logger.info("on_search endpoint called - identifying request type", {
+    transactionId,
+    body: requestBody,
   });
 
   req.catalogType = null;
-  req.messageId = messageId;
-  req.messageMetadata = null;
+  req.transactionId = transactionId;
+  req.transactionMetaData = null;
 
-  if (messageId) {
-    const messageMetadata = getMessageMetadata(messageId);
-    if (messageMetadata) {
-      req.catalogType = messageMetadata.type;
-      req.messageMetadata = messageMetadata;
+  if (transactionId) {
+    const transactionMetaData = getTransactionMetadata(transactionId);
+    if (transactionMetaData) {
+      req.catalogType = transactionMetaData.type;
+      req.transactionMetaData = transactionMetaData;
 
-      logger.info('Identified message type from store', {
-        messageId,
-        type: messageMetadata.type,
-        transactionId: messageMetadata.transactionId
+      logger.info("Identified message type from store", {
+        transactionId,
+        type: transactionMetaData.type,
       });
     } else {
-      logger.warn('Message ID not found in store', {
-        messageId
+      logger.warn("Message ID not found in store", {
+        transactionId,
       });
     }
   } else {
-    logger.warn('No message_id found in request body');
+    logger.warn("No message_id found in request body");
   }
 
   next();
@@ -119,8 +147,12 @@ export const identifyRequest = (req: Request, _res: Response, next: NextFunction
 /**
  * Middleware to handle full catalog requests
  */
-export const handleFullCatalog = (req: Request, _res: Response, next: NextFunction): void => {
-  if (req.catalogType !== 'full') {
+export const handleFullCatalog = (
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): void => {
+  if (req.catalogType !== "full") {
     next();
     return;
   }
@@ -129,7 +161,9 @@ export const handleFullCatalog = (req: Request, _res: Response, next: NextFuncti
   const extracted = extractPayloadContext(payload);
 
   if (!extracted) {
-    logger.warn('Full catalog payload missing bpp_id or domain. Skipping processed storage.');
+    logger.warn(
+      "Full catalog payload missing bpp_id or domain. Skipping processed storage."
+    );
     next();
     return;
   }
@@ -137,21 +171,35 @@ export const handleFullCatalog = (req: Request, _res: Response, next: NextFuncti
   const key = generateKey(extracted);
   const fullService = pickProcessedFullService(extracted);
 
-  fullService
-    .upsert(key, payload)
-    .then(() =>
-      logger.info('Processed full record updated', {
-        key,
-        ...extracted,
-        buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID)
-      })
-    )
-    .catch((error) =>
-      logger.error('Error updating processed full record', {
-        key,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      })
-    );
+  const flatPayloads = flattenPayload(payload);
+
+  flatPayloads.forEach((flatPayload: any) => {
+    const compoundKey = {
+      providerId: flatPayload.providerId,
+      cityCode: flatPayload.cityCode,
+      domain: flatPayload.domain,
+      bpp_id: flatPayload.bpp_id,
+      bap_id: flatPayload.bap_id,
+    };
+
+    console.log("flataPaylaod: ", flatPayload);
+
+    fullService
+      .upsert(compoundKey, flatPayload)
+      .then(() =>
+        logger.info("Processed full record updated", {
+          key,
+          ...extracted,
+          buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID),
+        })
+      )
+      .catch((error) =>
+        logger.error("Error updating processed full record", {
+          key,
+          error: error instanceof Error ? error.message : "Unknown error",
+        })
+      );
+  });
 
   next();
 };
@@ -159,8 +207,12 @@ export const handleFullCatalog = (req: Request, _res: Response, next: NextFuncti
 /**
  * Middleware to handle incremental catalog requests
  */
-export const handleIncrementalCatalog = (req: Request, _res: Response, next: NextFunction): void => {
-  if (req.catalogType !== 'incremental') {
+export const handleIncrementalCatalog = (
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): void => {
+  if (req.catalogType !== "incremental") {
     next();
     return;
   }
@@ -169,7 +221,9 @@ export const handleIncrementalCatalog = (req: Request, _res: Response, next: Nex
   const extracted = extractPayloadContext(payload);
 
   if (!extracted) {
-    logger.warn('Incremental payload missing bpp_id or domain. Skipping processed storage.');
+    logger.warn(
+      "Incremental payload missing bpp_id or domain. Skipping processed storage."
+    );
     next();
     return;
   }
@@ -178,34 +232,38 @@ export const handleIncrementalCatalog = (req: Request, _res: Response, next: Nex
   const incrementalService = pickProcessedIncrementalService(extracted);
   const fullServiceForUpdate = pickProcessedFullService(extracted);
 
-  const saveIncremental = incrementalService
-    .upsert(key, payload)
-    .then(() =>
-      logger.info('Processed incremental record updated', {
-        key,
-        ...extracted,
-        buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID)
-      })
-    )
-    .catch((error) =>
-      logger.error('Error updating processed incremental record', {
-        key,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      })
-    );
+  // const saveIncremental = incrementalService
+  //   .upsert(key, payload)
+  //   .then(() =>
+  //     logger.info('Processed incremental record updated', {
+  //       key,
+  //       ...extracted,
+  //       buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID)
+  //     })
+  //   )
+  //   .catch((error) =>
+  //     logger.error('Error updating processed incremental record', {
+  //       key,
+  //       error: error instanceof Error ? error.message : 'Unknown error'
+  //     })
+  //   );
 
-  const itemsUpdate = updateFullCatalogItemsIfNeeded(payload, key, fullServiceForUpdate);
+  // const itemsUpdate = updateFullCatalogItemsIfNeeded(payload, key, fullServiceForUpdate);
 
-  void Promise.all([saveIncremental, itemsUpdate]).finally(() => next());
+  // void Promise.all([saveIncremental, itemsUpdate]).finally(() => next());
 };
 
 /**
  * Fallback handler for unknown catalog types
  */
-export const handleUnknownType = (req: Request, _res: Response, next: NextFunction): void => {
-  logger.warn('Unknown or missing catalog type, sending default response', {
-    messageId: req.messageId,
-    catalogType: req.catalogType
+export const handleUnknownType = (
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): void => {
+  logger.warn("Unknown or missing catalog type, sending default response", {
+    messageId: req.transactionId,
+    catalogType: req.catalogType,
   });
 
   next();
@@ -218,10 +276,12 @@ type ProviderUpdate = {
   locations?: Record<string, unknown>[];
 };
 
-const extractProviders = (payload: Record<string, unknown>): ProviderUpdate[] | null => {
+const extractProviders = (
+  payload: Record<string, unknown>
+): ProviderUpdate[] | null => {
   const message = payload.message as Record<string, unknown> | undefined;
   const catalog = message?.catalog as Record<string, unknown> | undefined;
-  const providers = catalog?.['bpp/providers'] as ProviderUpdate[] | undefined;
+  const providers = catalog?.["bpp/providers"] as ProviderUpdate[] | undefined;
   if (!Array.isArray(providers)) {
     return null;
   }
@@ -238,84 +298,104 @@ const updateFullCatalogItemsIfNeeded = async (
     return;
   }
 
-  let toBeUpdatedProviderId = ""
-  let toBeUpdatedProviderItems: Record<string, unknown>[] = []
-  let toBeUpdatedProviderLocations: Record<string, unknown>[] = []
-  let toBeUpdatedProviderTime: Record<string, unknown> = {}
-  let typeOfUpdate : "ITEMS_UPDATE" | "STORE_TIMINGS_UPDATE" | "PROVIDER_UPDATE" | null = null
+  let toBeUpdatedProviderId = "";
+  let toBeUpdatedProviderItems: Record<string, unknown>[] = [];
+  let toBeUpdatedProviderLocations: Record<string, unknown>[] = [];
+  let toBeUpdatedProviderTime: Record<string, unknown> = {};
+  let typeOfUpdate:
+    | "ITEMS_UPDATE"
+    | "STORE_TIMINGS_UPDATE"
+    | "PROVIDER_UPDATE"
+    | null = null;
 
-
-  providerUpdates.forEach(provider => {
+  providerUpdates.forEach((provider) => {
     toBeUpdatedProviderId = provider.id || "";
 
-    if(provider?.time) {
+    if (provider?.time) {
       typeOfUpdate = "PROVIDER_UPDATE";
       toBeUpdatedProviderTime = provider.time;
-    } else if(provider?.items && provider?.items?.length > 0) {
+    } else if (provider?.items && provider?.items?.length > 0) {
       typeOfUpdate = "ITEMS_UPDATE";
       toBeUpdatedProviderItems = provider.items;
-    } else if(provider?.locations && provider?.locations?.length > 0) {
+    } else if (provider?.locations && provider?.locations?.length > 0) {
       typeOfUpdate = "STORE_TIMINGS_UPDATE";
       toBeUpdatedProviderLocations = provider.locations;
     }
-
-  })
+  });
 
   try {
     const fullDoc = await fullService.findByKey(key);
     if (!fullDoc) {
-      logger.warn('Full catalog record not found while applying incremental items update', { key });
+      logger.warn(
+        "Full catalog record not found while applying incremental items update",
+        { key }
+      );
       return;
     }
 
     const existingPayload = fullDoc.payload as Record<string, any>;
     let newPayload = JSON.parse(JSON.stringify(existingPayload));
 
-    if(typeOfUpdate === "ITEMS_UPDATE") {
+    if (typeOfUpdate === "ITEMS_UPDATE") {
       let newItems: Record<string, unknown>[] = [];
-      existingPayload.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
-        if(provider.id === toBeUpdatedProviderId) {
-             newItems = provider.items.map((old_item: any) => {
-              if(toBeUpdatedProviderItems.find((new_item: any) => new_item.id === old_item.id)) {
-                old_item = toBeUpdatedProviderItems.find((new_item: any) => new_item.id === old_item.id);
+      existingPayload.message?.catalog?.["bpp/providers"]?.forEach(
+        (provider: any) => {
+          if (provider.id === toBeUpdatedProviderId) {
+            newItems = provider.items.map((old_item: any) => {
+              if (
+                toBeUpdatedProviderItems.find(
+                  (new_item: any) => new_item.id === old_item.id
+                )
+              ) {
+                old_item = toBeUpdatedProviderItems.find(
+                  (new_item: any) => new_item.id === old_item.id
+                );
               }
               return old_item;
             });
-
+          }
         }
-      });
+      );
 
       // update the newPayload with the newItems
-      newPayload.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
-        if(provider.id === toBeUpdatedProviderId) {
-          provider.items = newItems;
+      newPayload.message?.catalog?.["bpp/providers"]?.forEach(
+        (provider: any) => {
+          if (provider.id === toBeUpdatedProviderId) {
+            provider.items = newItems;
+          }
         }
-      });
-      
-    } else if(typeOfUpdate === "STORE_TIMINGS_UPDATE") {
-      newPayload?.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
-        if(provider.id === toBeUpdatedProviderId) {
-          provider.locations = (provider.locations ?? []).map((location: any) => {
-            const match = toBeUpdatedProviderLocations.find((newLocation: any) => newLocation.id === location.id);
-            return match ? { ...location, ...match } : location;
-          });
+      );
+    } else if (typeOfUpdate === "STORE_TIMINGS_UPDATE") {
+      newPayload?.message?.catalog?.["bpp/providers"]?.forEach(
+        (provider: any) => {
+          if (provider.id === toBeUpdatedProviderId) {
+            provider.locations = (provider.locations ?? []).map(
+              (location: any) => {
+                const match = toBeUpdatedProviderLocations.find(
+                  (newLocation: any) => newLocation.id === location.id
+                );
+                return match ? { ...location, ...match } : location;
+              }
+            );
+          }
         }
-      });
-    } else if(typeOfUpdate === "PROVIDER_UPDATE") {
-      newPayload?.message?.catalog?.['bpp/providers']?.forEach((provider: any) => {
-        if(provider.id === toBeUpdatedProviderId) {
-          provider.time = toBeUpdatedProviderTime;
+      );
+    } else if (typeOfUpdate === "PROVIDER_UPDATE") {
+      newPayload?.message?.catalog?.["bpp/providers"]?.forEach(
+        (provider: any) => {
+          if (provider.id === toBeUpdatedProviderId) {
+            provider.time = toBeUpdatedProviderTime;
+          }
         }
-      });
+      );
     }
-   
-    await fullService.upsert(key, newPayload);
-    logger.info('Full catalog payload updated with incremental items', { key });
+
+    // await fullService.upsert(key, newPayload);
+    logger.info("Full catalog payload updated with incremental items", { key });
   } catch (error) {
-    logger.error('Error updating full catalog with incremental items', {
+    logger.error("Error updating full catalog with incremental items", {
       key,
-      error: error instanceof Error ? error.message : 'Unknown error'
+      error: error instanceof Error ? error.message : "Unknown error",
     });
   }
 };
-

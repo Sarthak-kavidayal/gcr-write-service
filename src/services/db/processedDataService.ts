@@ -1,4 +1,4 @@
-import { CollectionService } from './collectionService.js';
+import { CollectionService } from './processedCollectionService.js';
 import {
   ProcessedGenericFullModel,
   ProcessedGenericIncrementalModel,
