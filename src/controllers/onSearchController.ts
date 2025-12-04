@@ -408,6 +408,26 @@ const updateFullCatalogItemsIfNeeded = async (
         }
       );
     } else if (typeOfUpdate === "STORE_TIMINGS_UPDATE") {
+      payload.message.catalog["bpp/providers"].forEach((provider: any) => {
+        if (provider.id === existingPayload.providerId) {
+          provider.locations.forEach((location: any) => {
+            maxTimestampForIncCall = location.time.timestamp;
+          });
+        }
+      });
+
+      if (
+        isTimestampGreater(
+          existingPayload.itemMaxTimestamp,
+          maxTimestampForIncCall
+        )
+      ) {
+        logger.info(
+          "Update request contains a timestamp older than the existing full catalog entry. Skipping document update."
+        );
+        return;
+      }
+
       newPayload?.message?.catalog?.["bpp/providers"]?.forEach(
         (provider: any) => {
           if (provider.id === toBeUpdatedProviderId) {
@@ -423,6 +443,24 @@ const updateFullCatalogItemsIfNeeded = async (
         }
       );
     } else if (typeOfUpdate === "PROVIDER_UPDATE") {
+      payload.message.catalog["bpp/providers"].forEach((provider: any) => {
+        if (provider.id === existingPayload.providerId) {
+          maxTimestampForIncCall = provider.time.timestamp
+        }
+      });
+
+      if (
+        isTimestampGreater(
+          existingPayload.itemMaxTimestamp,
+          maxTimestampForIncCall
+        )
+      ) {
+        logger.info(
+          "Update request contains a timestamp older than the existing full catalog entry. Skipping document update."
+        );
+        return;
+      }
+
       newPayload?.message?.catalog?.["bpp/providers"]?.forEach(
         (provider: any) => {
           if (provider.id === toBeUpdatedProviderId) {
