@@ -53,8 +53,6 @@ const performSearch = async <T>(
 
   const header = await createAuthHeader(payload);
 
-
-  console.log("url:::::::::", url, process.env.GATEWAY_STAGING);
   try {
     const response = await axios.post<T>(url, payload, {
       headers: {

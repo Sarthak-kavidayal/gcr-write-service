@@ -13,13 +13,17 @@ import {
   processedGenericFullService,
   processedGenericIncrementalService,
 } from "../services/db/processedDataService.js";
-import type { CollectionService } from "../services/db/processedCollectionService.js";
+import type {
+  CollectionService,
+  ProcessedCollectionCompondKey,
+} from "../services/db/processedCollectionService.js";
 import {
   extractPayloadContext,
   flattenPayload,
-  generateKey,
   isBuyerSpecific,
+  isTimestampGreater,
 } from "../utils/modelHelpers.js";
+import axios from "axios";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -55,13 +59,13 @@ const pickProcessedFullService = (
     : processedGenericFullService;
 };
 
-const pickProcessedIncrementalService = (
-  context: ReturnType<typeof extractPayloadContext>
-): CollectionService => {
-  return isBuyerSpecific(context, SUBSCRIBER_ID)
-    ? processedBuyerSpecificService
-    : processedGenericIncrementalService;
-};
+// const pickProcessedIncrementalService = (
+//   context: ReturnType<typeof extractPayloadContext>
+// ): CollectionService => {
+//   return isBuyerSpecific(context, SUBSCRIBER_ID)
+//     ? processedBuyerSpecificService
+//     : processedGenericIncrementalService;
+// };
 
 export const saveToRaw = async (
   req: Request,
@@ -77,24 +81,21 @@ export const saveToRaw = async (
     return;
   }
 
-  const key = generateKey(context);
   const service = isBuyerSpecific(context, SUBSCRIBER_ID)
     ? rawBuyerSpecificService
     : rawGenericService;
 
   try {
     await service.append({ payload });
-    logger.info('Saved payload to raw collection', {
-      key,
+    logger.info("Saved payload to raw collection", {
       bppId: context.bppId,
       domain: context.domain,
       bapId: context.bapId,
-      buyerSpecific: isBuyerSpecific(context, SUBSCRIBER_ID)
+      buyerSpecific: isBuyerSpecific(context, SUBSCRIBER_ID),
     });
   } catch (error) {
-    logger.error('Failed to save payload to raw collection', {
-      key,
-      error: error instanceof Error ? error.message : 'Unknown error'
+    logger.error("Failed to save payload to raw collection", {
+      error: error instanceof Error ? error.message : "Unknown error",
     });
   }
 
@@ -168,7 +169,6 @@ export const handleFullCatalog = (
     return;
   }
 
-  const key = generateKey(extracted);
   const fullService = pickProcessedFullService(extracted);
 
   const flatPayloads = flattenPayload(payload);
@@ -182,20 +182,17 @@ export const handleFullCatalog = (
       bap_id: flatPayload.bap_id,
     };
 
-    console.log("flataPaylaod: ", flatPayload);
-
     fullService
       .upsert(compoundKey, flatPayload)
-      .then(() =>
+      .then(() => {
         logger.info("Processed full record updated", {
-          key,
           ...extracted,
           buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID),
-        })
-      )
+        });
+        notifyProjectionBuilder("full", compoundKey)
+      })
       .catch((error) =>
         logger.error("Error updating processed full record", {
-          key,
           error: error instanceof Error ? error.message : "Unknown error",
         })
       );
@@ -217,7 +214,7 @@ export const handleIncrementalCatalog = (
     return;
   }
 
-  const payload = req.body as Record<string, unknown>;
+  const payload = req.body as Record<string, any>;
   const extracted = extractPayloadContext(payload);
 
   if (!extracted) {
@@ -228,29 +225,51 @@ export const handleIncrementalCatalog = (
     return;
   }
 
-  const key = generateKey(extracted);
-  const incrementalService = pickProcessedIncrementalService(extracted);
   const fullServiceForUpdate = pickProcessedFullService(extracted);
 
-  // const saveIncremental = incrementalService
-  //   .upsert(key, payload)
-  //   .then(() =>
-  //     logger.info('Processed incremental record updated', {
-  //       key,
-  //       ...extracted,
-  //       buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID)
-  //     })
-  //   )
-  //   .catch((error) =>
-  //     logger.error('Error updating processed incremental record', {
-  //       key,
-  //       error: error instanceof Error ? error.message : 'Unknown error'
-  //     })
-  //   );
+  const compoundKey: ProcessedCollectionCompondKey = {
+    providerId: payload.message.catalog["bpp/providers"][0].id,
+    cityCode: payload.context.city,
+    domain: payload.context.domain,
+    bpp_id: payload.context.bpp_id,
+    bap_id: payload.context.bap_id,
+  };
 
-  // const itemsUpdate = updateFullCatalogItemsIfNeeded(payload, key, fullServiceForUpdate);
+  const incrementUpdate = processedGenericIncrementalService.upsert(
+    compoundKey,
+    {
+      ...compoundKey,
+      contextTimestamp: payload.context.timestamp,
+      message: payload.message,
+    }
+  );
 
-  // void Promise.all([saveIncremental, itemsUpdate]).finally(() => next());
+  const fullGenericUpdate = updateFullCatalogItemsIfNeeded(
+    payload,
+    compoundKey,
+    fullServiceForUpdate
+  );
+
+  const promises = [incrementUpdate, fullGenericUpdate];
+
+  if (!isBuyerSpecific(payload.context, SUBSCRIBER_ID)) {
+    const fullBuyerSpcificcUpdate = updateFullCatalogItemsIfNeeded(
+      payload,
+      {
+        providerId: payload.message.catalog["bpp/providers"][0].id,
+        cityCode: payload.context.city,
+        domain: payload.context.domain,
+        bpp_id: payload.context.bpp_id,
+      },
+      processedBuyerSpecificService
+    );
+
+    promises.push(fullBuyerSpcificcUpdate);
+  }
+
+  notifyProjectionBuilder("inc", compoundKey)
+
+  Promise.all(promises).finally(() => next());
 };
 
 /**
@@ -289,8 +308,8 @@ const extractProviders = (
 };
 
 const updateFullCatalogItemsIfNeeded = async (
-  payload: Record<string, unknown>,
-  key: string,
+  payload: Record<string, any>,
+  compoundKey: ProcessedCollectionCompondKey,
   fullService: CollectionService
 ): Promise<void> => {
   const providerUpdates = extractProviders(payload);
@@ -324,21 +343,44 @@ const updateFullCatalogItemsIfNeeded = async (
   });
 
   try {
-    const fullDoc = await fullService.findByKey(key);
+    const fullDoc = await fullService.findByKey(compoundKey);
     if (!fullDoc) {
       logger.warn(
         "Full catalog record not found while applying incremental items update",
-        { key }
+        { compoundKey }
       );
       return;
     }
 
-    const existingPayload = fullDoc.payload as Record<string, any>;
+    console.log("got doc:::::::::::::::::::::", fullDoc);
+
+    const existingPayload: any = fullDoc;
     let newPayload = JSON.parse(JSON.stringify(existingPayload));
+    let maxTimestampForIncCall = "";
 
     if (typeOfUpdate === "ITEMS_UPDATE") {
+      payload.message.catalog["bpp/providers"].forEach((provider: any) => {
+        if (provider.id === existingPayload.providerId) {
+          provider.items.forEach((item: any) => {
+            maxTimestampForIncCall = item.time.timestamp;
+          });
+        }
+      });
+
+      if (
+        isTimestampGreater(
+          existingPayload.itemMaxTimestamp,
+          maxTimestampForIncCall
+        )
+      ) {
+        logger.info(
+          "Update request contains a timestamp older than the existing full catalog entry. Skipping document update."
+        );
+        return;
+      }
+
       let newItems: Record<string, unknown>[] = [];
-      existingPayload.message?.catalog?.["bpp/providers"]?.forEach(
+      existingPayload?.message?.catalog?.["bpp/providers"]?.forEach(
         (provider: any) => {
           if (provider.id === toBeUpdatedProviderId) {
             newItems = provider.items.map((old_item: any) => {
@@ -390,12 +432,34 @@ const updateFullCatalogItemsIfNeeded = async (
       );
     }
 
-    // await fullService.upsert(key, newPayload);
-    logger.info("Full catalog payload updated with incremental items", { key });
+    await fullService.upsert(compoundKey, newPayload);
+    logger.info("Full catalog payload updated with incremental items", {
+      compoundKey,
+    });
   } catch (error) {
     logger.error("Error updating full catalog with incremental items", {
-      key,
+      compoundKey,
       error: error instanceof Error ? error.message : "Unknown error",
+    });
+  }
+};
+
+const notifyProjectionBuilder = async (
+  type: "full" | "inc",
+  compoundKey: ProcessedCollectionCompondKey
+) => {
+  try {
+    await axios.post(`${process.env.PROJECTION_SERVICE}/gcr-projection-builder-event`, {
+      type,
+      compoundKey,
+    });
+
+    logger.info("Projection service notified", { type, compoundKey });
+  } catch (e) {
+    logger.error("Error while notifying projection service", {
+      error: e instanceof Error ? e.message : e,
+      type,
+      compoundKey,
     });
   }
 };

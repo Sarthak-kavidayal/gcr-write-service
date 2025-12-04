@@ -1,7 +1,6 @@
 import mongoose, { Schema, type Document, type Model } from 'mongoose';
 
-export interface IBaseDocument extends Document {
-  payload: Record<string, unknown>;
+export interface IBaseDocument {
   message: Record<string, unknown>;
   providerId: string;
   cityCode: string;
@@ -10,7 +9,10 @@ export interface IBaseDocument extends Document {
   bpp_id: string;
   contextTimestamp: string;
   bpp_uri: string;
-  providerTimestamp?: string;
+  contextTimetamp: string;
+  providerTimestamp: string;
+  locationMaxTimestamp: string,
+  itemMaxTimestamp: string,
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -18,10 +20,6 @@ export interface IBaseDocument extends Document {
 const createSchema = () =>
   new Schema<IBaseDocument>(
     {
-      payload: {
-        type: Schema.Types.Mixed,
-        required: true
-      },
       message: {
         type: Schema.Types.Mixed,
         required: true
@@ -54,9 +52,21 @@ const createSchema = () =>
         type: String,
         required: true
       },
+      contextTimetamp: {
+        type: String,
+        required: true
+      },
       providerTimestamp: {
         type: String,
-        required: false
+        required: true
+      },
+      locationMaxTimestamp: {
+        type: String,
+        required: true
+      },
+      itemMaxTimestamp: {
+        type: String,
+        required: true
       }
     },
     {

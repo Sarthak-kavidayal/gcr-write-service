@@ -1,21 +1,23 @@
 import type { Model } from "mongoose";
 import type { IBaseDocument } from "../../models/baseProcessedDocumentModel.js";
 
+export interface ProcessedCollectionCompondKey {
+  providerId: string;
+  cityCode: string;
+  domain: string;
+  bap_id?: string;
+  bpp_id: string;
+}
+
 export class CollectionService {
   constructor(private model: Model<IBaseDocument>) {}
 
-  async findByKey(key: string): Promise<IBaseDocument | null> {
-    return this.model.findOne({ key }).lean();
+  async findByKey(compoundKey: ProcessedCollectionCompondKey): Promise<IBaseDocument | null> {
+    return this.model.findOne({ ...compoundKey }).lean();
   }
 
   async upsert(
-    compoundKey: {
-      providerId: string;
-      cityCode: string;
-      domain: string;
-      bap_id: string;
-      bpp_id: string;
-    },
+    compoundKey: ProcessedCollectionCompondKey,
     data: Partial<IBaseDocument>
   ): Promise<IBaseDocument> {
     return this.model.findOneAndUpdate({ ...compoundKey }, data, {
@@ -23,13 +25,5 @@ export class CollectionService {
       new: true,
       setDefaultsOnInsert: true,
     });
-  }
-
-  async deleteByKey(key: string): Promise<IBaseDocument | null> {
-    return this.model.findOneAndDelete({ key });
-  }
-
-  async findAll(): Promise<IBaseDocument[]> {
-    return this.model.find().sort({ createdAt: -1 }).lean();
   }
 }
