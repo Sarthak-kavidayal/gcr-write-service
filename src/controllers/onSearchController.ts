@@ -168,7 +168,7 @@ export const handleFullCatalog = (
     next();
     return;
   }
-
+  const buyerSpecific: boolean = isBuyerSpecific(extracted, SUBSCRIBER_ID)
   const fullService = pickProcessedFullService(extracted);
 
   const flatPayloads = flattenPayload(payload);
@@ -187,9 +187,10 @@ export const handleFullCatalog = (
       .then(() => {
         logger.info("Processed full record updated", {
           ...extracted,
-          buyerSpecific: isBuyerSpecific(extracted, SUBSCRIBER_ID),
+          buyerSpecific: buyerSpecific,
         });
-        notifyProjectionBuilder("full", compoundKey)
+        const notiyType = buyerSpecific ? "buyer-full" : "generic-full"
+        notifyProjectionBuilder(notiyType, compoundKey)
       })
       .catch((error) =>
         logger.error("Error updating processed full record", {
@@ -251,8 +252,9 @@ export const handleIncrementalCatalog = (
   );
 
   const promises = [incrementUpdate, fullGenericUpdate];
+  const buyerSpecific = isBuyerSpecific(payload.context, SUBSCRIBER_ID)
 
-  if (!isBuyerSpecific(payload.context, SUBSCRIBER_ID)) {
+  if (!buyerSpecific) {
     const fullBuyerSpcificcUpdate = updateFullCatalogItemsIfNeeded(
       payload,
       {
@@ -267,7 +269,7 @@ export const handleIncrementalCatalog = (
     promises.push(fullBuyerSpcificcUpdate);
   }
 
-  notifyProjectionBuilder("inc", compoundKey)
+  notifyProjectionBuilder(buyerSpecific ? "buyer-inc" : "generic-inc", compoundKey)
 
   Promise.all(promises).finally(() => next());
 };
@@ -483,11 +485,11 @@ const updateFullCatalogItemsIfNeeded = async (
 };
 
 const notifyProjectionBuilder = async (
-  type: "full" | "inc",
+  type: "generic-full" | "generic-inc" | "buyer-full" | "buyer-inc",
   compoundKey: ProcessedCollectionCompondKey
 ) => {
   try {
-    await axios.post(`${process.env.PROJECTION_SERVICE}/gcr-projection-builder-event`, {
+    await axios.post(`${process.env.PROJECTION_SERVICE}/pb/event`, {
       type,
       compoundKey,
     });
