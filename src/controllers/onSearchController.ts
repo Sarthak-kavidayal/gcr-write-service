@@ -24,6 +24,7 @@ import {
   isTimestampGreater,
 } from "../utils/modelHelpers.js";
 import axios from "axios";
+import { mergeGenericAndBuyerSpecific } from "../utils/helper.js";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -168,12 +169,12 @@ export const handleFullCatalog = (
     next();
     return;
   }
-  const buyerSpecific: boolean = isBuyerSpecific(extracted, SUBSCRIBER_ID)
+  const buyerSpecific: boolean = isBuyerSpecific(extracted, SUBSCRIBER_ID);
   const fullService = pickProcessedFullService(extracted);
 
   const flatPayloads = flattenPayload(payload);
 
-  flatPayloads.forEach((flatPayload: any) => {
+  flatPayloads.forEach(async (flatPayload: any) => {
     const compoundKey = {
       providerId: flatPayload.providerId,
       cityCode: flatPayload.cityCode,
@@ -182,6 +183,15 @@ export const handleFullCatalog = (
       bap_id: flatPayload.bap_id,
     };
 
+    // if buyer specific merge with generic
+    if (buyerSpecific) {
+      const genericPayload = await processedGenericFullService.findByKey(compoundKey)
+
+      if(genericPayload?.message) {
+        flatPayload.message =  mergeGenericAndBuyerSpecific(flatPayload.message, genericPayload.message);
+      }
+    }
+
     fullService
       .upsert(compoundKey, flatPayload)
       .then(() => {
@@ -189,8 +199,8 @@ export const handleFullCatalog = (
           ...extracted,
           buyerSpecific: buyerSpecific,
         });
-        const notiyType = buyerSpecific ? "buyer-full" : "generic-full"
-        notifyProjectionBuilder(notiyType, compoundKey)
+        const notiyType = buyerSpecific ? "buyer-full" : "generic-full";
+        notifyProjectionBuilder(notiyType, compoundKey);
       })
       .catch((error) =>
         logger.error("Error updating processed full record", {
@@ -242,6 +252,7 @@ export const handleIncrementalCatalog = (
       ...compoundKey,
       contextTimestamp: payload.context.timestamp,
       message: payload.message,
+      context: payload.context,
     }
   );
 
@@ -252,7 +263,7 @@ export const handleIncrementalCatalog = (
   );
 
   const promises = [incrementUpdate, fullGenericUpdate];
-  const buyerSpecific = isBuyerSpecific(payload.context, SUBSCRIBER_ID)
+  const buyerSpecific = isBuyerSpecific(payload.context, SUBSCRIBER_ID);
 
   if (!buyerSpecific) {
     const fullBuyerSpcificcUpdate = updateFullCatalogItemsIfNeeded(
@@ -269,7 +280,10 @@ export const handleIncrementalCatalog = (
     promises.push(fullBuyerSpcificcUpdate);
   }
 
-  notifyProjectionBuilder(buyerSpecific ? "buyer-inc" : "generic-inc", compoundKey)
+  notifyProjectionBuilder(
+    buyerSpecific ? "buyer-inc" : "generic-inc",
+    compoundKey
+  );
 
   Promise.all(promises).finally(() => next());
 };
@@ -295,6 +309,7 @@ type ProviderUpdate = {
   time?: Record<string, unknown>;
   items?: Record<string, unknown>[];
   locations?: Record<string, unknown>[];
+  offers?: Record<string, unknown>[];
 };
 
 const extractProviders = (
@@ -322,11 +337,13 @@ const updateFullCatalogItemsIfNeeded = async (
   let toBeUpdatedProviderId = "";
   let toBeUpdatedProviderItems: Record<string, unknown>[] = [];
   let toBeUpdatedProviderLocations: Record<string, unknown>[] = [];
+  let toBeUpdatedProviderOffers: Record<string, unknown>[] = [];
   let toBeUpdatedProviderTime: Record<string, unknown> = {};
   let typeOfUpdate:
     | "ITEMS_UPDATE"
     | "STORE_TIMINGS_UPDATE"
     | "PROVIDER_UPDATE"
+    | "OFFERS_UPDATE"
     | null = null;
 
   providerUpdates.forEach((provider) => {
@@ -341,6 +358,9 @@ const updateFullCatalogItemsIfNeeded = async (
     } else if (provider?.locations && provider?.locations?.length > 0) {
       typeOfUpdate = "STORE_TIMINGS_UPDATE";
       toBeUpdatedProviderLocations = provider.locations;
+    } else if (provider?.offers && provider?.offers?.length > 0) {
+      typeOfUpdate = "OFFERS_UPDATE";
+      toBeUpdatedProviderOffers = provider.offers;
     }
   });
 
@@ -353,8 +373,6 @@ const updateFullCatalogItemsIfNeeded = async (
       );
       return;
     }
-
-    console.log("got doc:::::::::::::::::::::", fullDoc);
 
     const existingPayload: any = fullDoc;
     let newPayload = JSON.parse(JSON.stringify(existingPayload));
@@ -397,6 +415,15 @@ const updateFullCatalogItemsIfNeeded = async (
               }
               return old_item;
             });
+
+            const newOnes = toBeUpdatedProviderItems.filter(
+              (new_item: any) =>
+                !provider.items.some(
+                  (old_item: any) => old_item.id === new_item.id
+                )
+            );
+
+            newItems.push(...newOnes);
           }
         }
       );
@@ -447,7 +474,7 @@ const updateFullCatalogItemsIfNeeded = async (
     } else if (typeOfUpdate === "PROVIDER_UPDATE") {
       payload.message.catalog["bpp/providers"].forEach((provider: any) => {
         if (provider.id === existingPayload.providerId) {
-          maxTimestampForIncCall = provider.time.timestamp
+          maxTimestampForIncCall = provider.time.timestamp;
         }
       });
 
@@ -467,6 +494,49 @@ const updateFullCatalogItemsIfNeeded = async (
         (provider: any) => {
           if (provider.id === toBeUpdatedProviderId) {
             provider.time = toBeUpdatedProviderTime;
+          }
+        }
+      );
+    } else if (typeOfUpdate === "OFFERS_UPDATE") {
+      let newOffers: Record<string, unknown>[] = [];
+      existingPayload?.message?.catalog?.["bpp/providers"]?.forEach(
+        (provider: any) => {
+          if (provider.id === toBeUpdatedProviderId) {
+            if (!provider?.offers?.length) {
+              provider.offers = [];
+            }
+
+            newOffers = provider.offers.map((old_offer: any) => {
+              if (
+                toBeUpdatedProviderOffers.find(
+                  (new_offer: any) => new_offer.id === old_offer.id
+                )
+              ) {
+                old_offer = toBeUpdatedProviderOffers.find(
+                  (new_offer: any) => new_offer.id === old_offer.id
+                );
+              }
+
+              return old_offer;
+            });
+
+            const newOnes = toBeUpdatedProviderOffers.filter(
+              (new_offers: any) =>
+                !provider.offers.some(
+                  (old_offer: any) => old_offer.id === new_offers.id
+                )
+            );
+
+            newOffers.push(...newOnes);
+          }
+        }
+      );
+
+      // update the newPayload with the newOffers
+      newPayload.message?.catalog?.["bpp/providers"]?.forEach(
+        (provider: any) => {
+          if (provider.id === toBeUpdatedProviderId) {
+            provider.offers = newOffers;
           }
         }
       );

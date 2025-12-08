@@ -53,6 +53,7 @@ export const flattenPayload = (payload: any) => {
   const bpp_id = payload.context.bpp_id;
   const contextTimetamp = payload.context.timestamp;
   const bpp_uri = payload.context.bpp_uri;
+  const context = payload.context
 
   return payload.message.catalog["bpp/providers"].map((provider: any) => {
     const message = {
@@ -88,6 +89,7 @@ export const flattenPayload = (payload: any) => {
 
     return {
       message,
+      context,
       providerId: provider?.id || "",
       cityCode,
       domain,

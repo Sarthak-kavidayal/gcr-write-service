@@ -2,6 +2,7 @@ import mongoose, { Schema, type Document, type Model } from 'mongoose';
 
 export interface IBaseDocument {
   message: Record<string, unknown>;
+  context: Record<string, unknown>;
   providerId: string;
   cityCode: string;
   domain: string;
@@ -21,6 +22,10 @@ const createSchema = () =>
   new Schema<IBaseDocument>(
     {
       message: {
+        type: Schema.Types.Mixed,
+        required: true
+      },
+      context: {
         type: Schema.Types.Mixed,
         required: true
       },
