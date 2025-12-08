@@ -48,6 +48,14 @@ app.use('/health', healthRoutes);
 // on_search route
 app.use('/on_search', onSearchRoutes);
 
+app.get("/full", () => {
+    fullCatalogPull()
+})
+
+app.get("/inc", () => {
+  incrementalCatalogPull()
+})
+
 // Root route
 app.get('/', (_req: Request, res: Response) => {
   res.json({
@@ -113,7 +121,7 @@ const server = app.listen(PORT, async () => {
 
   // Run initial pulls
   // void fullCatalogPull();
-  void incrementalCatalogPull();
+  // void incrementalCatalogPull();
 });
 
 // Graceful shutdown
