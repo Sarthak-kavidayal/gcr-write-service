@@ -48,13 +48,19 @@ app.use('/health', healthRoutes);
 // on_search route
 app.use('/on_search', onSearchRoutes);
 
-app.get("/full", () => {
+app.get("/full",  (_req: Request, res: Response) => {
     fullCatalogPull()
+    res.json({
+      message: 'Full catalog pull executed!',
+    });
 })
 
-app.get("/inc", () => {
+app.get("/inc", (_req: Request, res: Response) => {
   incrementalCatalogPull()
-})
+  res.json({
+    message: 'Incremental catalog pull executed!',
+  });
+});
 
 // Root route
 app.get('/', (_req: Request, res: Response) => {
